@@ -1,5 +1,6 @@
 // Fetches the latest level for each tank in tanks.json from the Zonelog API
-// and writes tank-data.js for the public page.
+// and writes tank-data.js for the public page, plus tank-history.json for the
+// 30-day charts.
 //
 // Needs these environment variables (stored as GitHub secrets, never in the repo):
 //   ZONELOG_CLIENT_ID, ZONELOG_CLIENT_SECRET, ZONELOG_COMPANY_GUID
@@ -10,13 +11,18 @@ import { readFile, writeFile } from "node:fs/promises";
 
 const TOKEN_URL = "https://zonelogidentity.net/connect/token";
 const API = "https://api.zonelog.net/api/waternet";
-// Zonelog appears to cut off long requests before the newest readings, so ask
-// for a short recent window first and only look further back if it's empty.
+// Ask for a short recent window first (the loggers record every minute, so
+// it's a small request) and only look further back if it's empty.
 const LOOKBACK_HOURS = [6, 48];
 // A failed fetch only fails the run once a tank's last reading is this old.
 const ALERT_HOURS = 2;
+// History for the 30-day charts: one averaged point per half hour. Zonelog
+// allows at most 7 days per request, so a fresh history fills in over a few
+// runs. Recent hours are re-read each run in case a logger uploaded late.
+const HISTORY_DAYS = 30, BUCKET_MIN = 30, MAX_RANGE_DAYS = 7, REFETCH_HOURS = 6;
 const CONFIG = new URL("../tanks.json", import.meta.url);
 const OUT = new URL("../tank-data.js", import.meta.url);
+const HISTORY_OUT = new URL("../tank-history.json", import.meta.url);
 const PREFIX = "window.TANK_DATA = ";
 
 function env(name) {
@@ -56,13 +62,12 @@ function toFeet(value, units) {
   return value;
 }
 
-async function readings(token, serial, hours) {
-  const now = new Date();
+async function readings(token, serial, start, end) {
   const params = new URLSearchParams({
     companyGuid: env("ZONELOG_COMPANY_GUID"),
     serial,
-    startDate: apiDate(new Date(now - hours * 36e5)),
-    endDate: apiDate(now),
+    startDate: apiDate(start),
+    endDate: apiDate(end),
   });
   const res = await fetch(`${API}/pressure?${params}`, { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error(`Pressure request for logger ${serial} failed: ${res.status} ${await res.text()}`);
@@ -71,8 +76,9 @@ async function readings(token, serial, hours) {
 
 async function latestReading(token, serial) {
   let rows = [], hours;
+  const now = new Date();
   for (hours of LOOKBACK_HOURS) {
-    rows = await readings(token, serial, hours);
+    rows = await readings(token, serial, new Date(now - hours * 36e5), now);
     if (rows.length) break;
   }
   if (!rows.length) throw new Error(`No pressure readings for logger ${serial} in the last ${hours} hours`);
@@ -97,8 +103,52 @@ async function previousReadings() {
   }
 }
 
+// Last history, from the published page (the workflow doesn't commit it, so
+// the repository doesn't grow with every run), else a local copy.
+async function previousHistory() {
+  try {
+    if (process.env.HISTORY_URL) {
+      const res = await fetch(`${process.env.HISTORY_URL}?t=${Date.now()}`);
+      if (res.ok) return (await res.json()).tanks || {};
+    }
+  } catch {}
+  try {
+    return JSON.parse(await readFile(HISTORY_OUT, "utf8")).tanks || {};
+  } catch {
+    return {};
+  }
+}
+
+// Adds the next stretch of readings to one tank's history: from just before
+// where the last run stopped (or 30 days back) up to now, at most 7 days.
+async function updateHistory(token, serial, old) {
+  const bucket = BUCKET_MIN * 60, now = Math.floor(Date.now() / 1000);
+  const floorTo = t => Math.floor(t / bucket) * bucket;
+  const oldest = floorTo(now - HISTORY_DAYS * 86400);
+  const from = Math.max(oldest, old?.through ? floorTo(old.through - REFETCH_HOURS * 3600) : oldest);
+  const to = Math.min(from + MAX_RANGE_DAYS * 86400, now);
+
+  const sums = new Map();
+  for (const r of await readings(token, serial, new Date(from * 1000), new Date(to * 1000))) {
+    const t = floorTo(parseUtc(r.readingDateUTC) / 1000);
+    if (t < from) continue;
+    const s = sums.get(t) || [0, 0];
+    s[0] += toFeet(r.data, r.units);
+    s[1]++;
+    sums.set(t, s);
+  }
+  const points = [
+    ...(old?.points || []).filter(([t]) => t >= oldest && t < from),
+    ...[...sums].map(([t, [sum, n]]) => [t, Math.round((sum / n) * 10) / 10]),
+  ].sort((a, b) => a[0] - b[0]);
+  console.log(`Logger ${serial} history: ${points.length} points, filled through ${new Date(to * 1000).toISOString()}`);
+  return { through: to, points };
+}
+
 const config = JSON.parse(await readFile(CONFIG, "utf8"));
 const previous = await previousReadings();
+const oldHistory = await previousHistory();
+const history = {};
 // A failed sign-in is handled per tank below, like any other failed fetch.
 const token = await getToken().catch(err => err);
 let failures = 0;
@@ -122,9 +172,23 @@ for (const t of config.tanks) {
         console.error(err.message);
       }
     }
+
+    // The chart is a nice-to-have: a failed history fetch keeps the old one
+    // and never fails the run.
+    history[t.serial] = oldHistory[t.serial];
+    try {
+      if (token instanceof Error) throw token;
+      history[t.serial] = await updateHistory(token, t.serial, oldHistory[t.serial]);
+    } catch (err) {
+      console.warn(`::warning::History for logger ${t.serial} not updated: ${err.message}`);
+    }
   }
   tanks.push(tank);
 }
+
+await writeFile(HISTORY_OUT, JSON.stringify({
+  updated: new Date().toISOString(), bucket_minutes: BUCKET_MIN, tanks: history,
+}));
 
 const data = { sample: false, updated: new Date().toISOString(), notice: config.notice || "", tanks };
 await writeFile(OUT,
