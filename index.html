@@ -63,6 +63,33 @@
   footer { margin-top: 32px; color: var(--muted); font-size: .9rem; border-top: 1px solid var(--line); padding-top: 16px; }
   footer h3 { font-size: .95rem; color: var(--ink); margin: 0 0 6px; }
   .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 8px 0 0; padding: 0; list-style: none; }
+
+  /* 30-day history */
+  .card.clickable { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+  .card.clickable:hover { border-color: var(--water); box-shadow: 0 2px 10px rgb(0 0 0 / .08); }
+  .card.clickable:focus-visible { outline: 3px solid var(--water); outline-offset: 2px; }
+  .more { margin-top: 10px; font-size: .88rem; font-weight: 600; color: var(--water); }
+  dialog.history { width: min(780px, calc(100vw - 24px)); max-height: calc(100vh - 24px); padding: 0;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--card); color: var(--ink); }
+  dialog.history::backdrop { background: rgb(0 0 0 / .5); }
+  .hist { padding: 18px 20px 20px; }
+  .hist-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .hist-head h2 { margin: 0; font-size: 1.15rem; }
+  .hist-head p { margin: 2px 0 0; color: var(--muted); font-size: .9rem; }
+  .close { flex: none; width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line);
+    background: transparent; color: var(--ink); font-size: 1.3rem; line-height: 1; cursor: pointer; }
+  .range { display: inline-flex; margin: 14px 0 6px; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+  .range button { border: 0; background: transparent; color: var(--muted); padding: 5px 14px;
+    font: inherit; font-size: .88rem; cursor: pointer; }
+  .range button[aria-pressed="true"] { background: var(--water); color: #fff; font-weight: 600; }
+  .chart { position: relative; touch-action: pan-y; }
+  .chart svg { display: block; width: 100%; height: auto; }
+  .chart text { font-size: 11px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+  .chart .msg { padding: 100px 12px; text-align: center; color: var(--muted); margin: 0; }
+  .tip { position: absolute; top: 4px; pointer-events: none; transform: translateX(-50%);
+    background: var(--ink); color: var(--card); padding: 4px 9px; border-radius: 6px;
+    font-size: .8rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .hist-note { color: var(--muted); font-size: .85rem; margin: 8px 0 0; }
 </style>
 </head>
 <body>
@@ -94,9 +121,28 @@
       <li><span class="pill low">Low</span> Below 60% — please conserve</li>
       <li><span class="pill crit">Critical</span> Below 30% — please limit water use</li>
     </ul>
-    <p>Readings come from tank sensors and are checked about every 15 minutes. This page refreshes itself every few minutes.</p>
+    <p>Readings come from tank sensors and are checked about every 15 minutes. This page refreshes itself every few minutes.
+      Click or tap a tank to see its level over the last 30 days.</p>
   </footer>
 </div>
+
+<dialog class="history" id="history" aria-labelledby="hist-title">
+  <div class="hist">
+    <div class="hist-head">
+      <div>
+        <h2 id="hist-title"></h2>
+        <p>Water level in feet</p>
+      </div>
+      <form method="dialog"><button class="close" aria-label="Close">×</button></form>
+    </div>
+    <div class="range" role="group" aria-label="Time range">
+      <button type="button" data-days="7" aria-pressed="false">7 days</button>
+      <button type="button" data-days="30" aria-pressed="true">30 days</button>
+    </div>
+    <div class="chart" id="chart"></div>
+    <p class="hist-note" id="hist-note"></p>
+  </div>
+</dialog>
 
 <script src="tank-data.js"></script>
 <script>
@@ -275,10 +321,190 @@
       st.append(el("span", "pill " + s.cls, s.label));
       if ((Date.now() - readAt) / 36e5 > STALE_HOURS) st.append(" ", el("span", "pill low", "May be out of date"));
       info.append(st);
+      info.append(el("div", "more", "View 30-day history ›"));
+
+      card.classList.add("clickable");
+      card.tabIndex = 0;
+      card.setAttribute("role", "button");
+      card.setAttribute("aria-label", `${t.name}: ${pct.toFixed(0)} percent full, ${s.label}. Show 30-day history`);
+      card.addEventListener("click", () => openHistory(t));
+      card.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openHistory(t); }
+      });
 
       card.append(tank, info);
       grid.append(card);
     }
+  }
+
+  // ---- 30-day history chart ----
+  // tank-history.json holds one averaged point per half hour for each logger:
+  // { tanks: { "<serial>": { points: [[unixSeconds, feet], ...] } } }
+  const dlg = document.getElementById("history");
+  const chartBox = document.getElementById("chart");
+  const histNote = document.getElementById("hist-note");
+  let histData = null, histAt = 0, shown = null;
+
+  async function loadHistory() {
+    if (histData && Date.now() - histAt < REFRESH_MS) return histData;
+    const res = await fetch("tank-history.json?t=" + Date.now());
+    if (!res.ok) throw new Error(res.status);
+    histData = await res.json();
+    histAt = Date.now();
+    return histData;
+  }
+
+  function openHistory(t) {
+    shown = { tank: t, days: 30 };
+    document.getElementById("hist-title").textContent = t.name;
+    setRange(30);
+    dlg.showModal();
+    drawHistory();
+  }
+
+  function setRange(days) {
+    for (const b of dlg.querySelectorAll(".range button")) b.setAttribute("aria-pressed", b.dataset.days == days);
+  }
+
+  dlg.querySelector(".range").addEventListener("click", e => {
+    const days = e.target.dataset?.days;
+    if (!days || !shown) return;
+    shown.days = +days;
+    setRange(days);
+    drawHistory();
+  });
+  // Clicking the dark area around the box closes it.
+  dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });
+  window.addEventListener("resize", () => { if (dlg.open) drawHistory(); });
+
+  function message(text) {
+    chartBox.replaceChildren(el("p", "msg", text));
+    histNote.textContent = "";
+  }
+
+  async function drawHistory() {
+    const { tank: t, days } = shown;
+    if (!histData) message("Loading…");
+    let h;
+    try { h = await loadHistory(); } catch { return message("The history isn't available right now. Please try again later."); }
+    if (shown?.tank !== t || shown.days !== days) return;       // changed while loading
+
+    const all = h.tanks?.[t.serial]?.points || [];
+    const end = Date.now() / 1000, start = end - days * 86400;
+    const pts = all.filter(p => p[0] >= start);
+    if (pts.length < 2) return message("History for this tank is still being collected. Please check back later.");
+
+    chartBox.innerHTML = historySvg(t, pts, start, end, days, chartBox.clientWidth || 600, (h.bucket_minutes || 30) * 60);
+    histNote.textContent = all[0][0] > start + 86400
+      ? "History begins " + new Date(all[0][0] * 1000).toLocaleDateString([], { month: "short", day: "numeric" }) + "."
+      : "";
+    hookTooltip(t, pts);
+  }
+
+  let chartGeom = null;
+
+  function historySvg(t, pts, start, end, days, W, bucket) {
+    const H = W < 500 ? 250 : 300, L = 38, R = 14, T = 30, B = 26;
+    const cap = t.capacity_ft;
+    const yMax = Math.max(cap, ...pts.map(p => p[1]));
+    const X = s => L + (s - start) / (end - start) * (W - L - R);
+    const Y = v => T + (1 - Math.max(0, v) / yMax) * (H - T - B);
+    chartGeom = { X, Y, L, R, W, H, T, B, cap };
+
+    let grid = "";
+    for (let i = 0; i <= 4; i++) {
+      const v = cap * i / 4, y = Y(v);
+      grid += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--line)"/>` +
+        `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${Math.round(v)}</text>`;
+    }
+
+    // Day ticks at local midnight: every day for a week, every 5 days for a
+    // month, spread further apart if the labels wouldn't fit (phones).
+    const step = Math.max(days <= 7 ? 1 : 5, Math.ceil(56 / ((W - L - R) / days)));
+    const d = new Date(start * 1000);
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + 1);
+    let ticks = "";
+    for (let k = 0; d / 1000 < end; d.setDate(d.getDate() + 1), k++) {
+      if (k % step) continue;
+      const x = X(d / 1000);
+      if (x < L + 14 || x > W - R - 14) continue;
+      ticks += `<line x1="${x}" x2="${x}" y1="${T}" y2="${H - B}" stroke="var(--line)" stroke-dasharray="2 4"/>` +
+        `<text x="${x}" y="${H - 8}" text-anchor="middle">${d.toLocaleDateString([], { month: "short", day: "numeric" })}</text>`;
+    }
+
+    // Low / Critical levels
+    const lines = [["Low", t.low_pct ?? 60, "var(--low)"], ["Critical", t.critical_pct ?? 30, "var(--crit)"]]
+      .map(([label, p, color]) => {
+        const y = Y(cap * p / 100);
+        return `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="${color}" stroke-width="1.2" stroke-dasharray="6 4"/>` +
+          `<text x="${W - R - 4}" y="${y - 4}" text-anchor="end" style="fill:${color};font-weight:600">${label} (${p}%)</text>`;
+      }).join("");
+
+    // Level line, broken wherever the sensor didn't report for a while.
+    let line = "", area = "", seg = [];
+    const flush = () => {
+      if (!seg.length) return;
+      const d = seg.map(([s, v], i) => `${i ? "L" : "M"}${X(s).toFixed(1)} ${Y(v).toFixed(1)}`).join("");
+      line += `<path d="${d}" fill="none" stroke="var(--water)" stroke-width="2" stroke-linejoin="round"/>`;
+      area += `<path d="${d}L${X(seg.at(-1)[0]).toFixed(1)} ${Y(0)}L${X(seg[0][0]).toFixed(1)} ${Y(0)}Z" fill="url(#histFill)"/>`;
+      seg = [];
+    };
+    for (const p of pts) {
+      if (seg.length && p[0] - seg.at(-1)[0] > bucket * 3) flush();
+      seg.push(p);
+    }
+    flush();
+
+    return `
+<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img"
+     aria-label="${t.name} water level over the last ${days} days">
+  <defs>
+    <linearGradient id="histFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" style="stop-color:var(--water)" stop-opacity=".35"/>
+      <stop offset="1" style="stop-color:var(--water)" stop-opacity=".04"/>
+    </linearGradient>
+  </defs>
+  ${grid}${ticks}${area}${lines}${line}
+  <text x="${L - 6}" y="${T - 4}" text-anchor="end">ft</text>
+  <g id="cursor" style="display:none">
+    <line y1="${T}" y2="${H - B}" stroke="var(--muted)"/>
+    <circle r="4.5" fill="var(--water)" stroke="var(--card)" stroke-width="2"/>
+  </g>
+</svg>`;
+  }
+
+  // Shows the reading nearest the pointer as you move over (or touch) the chart.
+  function hookTooltip(t, pts) {
+    const svg = chartBox.querySelector("svg"), cursor = svg.querySelector("#cursor");
+    const tip = el("div", "tip");
+    tip.style.display = "none";
+    chartBox.append(tip);
+
+    function show(e) {
+      const { X, Y, L, R, W } = chartGeom;
+      const box = svg.getBoundingClientRect();
+      const x = (e.clientX - box.left) * W / box.width;
+      if (x < L || x > W - R) return hide();
+      let best = pts[0];
+      for (const p of pts) if (Math.abs(X(p[0]) - x) < Math.abs(X(best[0]) - x)) best = p;
+      const px = X(best[0]), py = Y(best[1]);
+      cursor.style.display = "";
+      cursor.querySelector("line").setAttribute("x1", px);
+      cursor.querySelector("line").setAttribute("x2", px);
+      cursor.querySelector("circle").setAttribute("cx", px);
+      cursor.querySelector("circle").setAttribute("cy", py);
+      const when = new Date(best[0] * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      tip.textContent = `${when} · ${best[1].toFixed(1)} ft (${Math.round(best[1] / t.capacity_ft * 100)}%)`;
+      tip.style.display = "";
+      const half = tip.offsetWidth / 2, left = px * box.width / W;
+      tip.style.left = Math.min(Math.max(left, half), box.width - half) + "px";
+    }
+    function hide() { cursor.style.display = "none"; tip.style.display = "none"; }
+
+    svg.addEventListener("pointermove", show);
+    svg.addEventListener("pointerdown", show);
+    svg.addEventListener("pointerleave", hide);
   }
 
   function reloadData() {

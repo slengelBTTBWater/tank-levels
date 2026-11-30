@@ -10,6 +10,7 @@ GitHub pulls the latest readings from Zonelog and republishes the page.
 | `index.html` | The public page |
 | `logo.png` | Association logo shown at the top of the page |
 | `tank-data.js` | Latest readings. Written automatically — don't edit by hand |
+| `tank-history.json` | 30-day history behind the charts (click a tank). Written and published automatically — it isn't kept in the repository, so don't upload it |
 | `tanks.json` | Tank names, Zonelog logger serials, full heights. **Edit this one** |
 | `scripts/update-tanks.mjs` | Fetches readings from the Zonelog API |
 | `.github/workflows/update-tanks.yml` | Runs the updater every 15 minutes and publishes the page |
