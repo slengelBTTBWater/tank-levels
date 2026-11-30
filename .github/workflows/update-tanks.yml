@@ -43,6 +43,8 @@ jobs:
           ZONELOG_CLIENT_ID: ${{ secrets.ZONELOG_CLIENT_ID }}
           ZONELOG_CLIENT_SECRET: ${{ secrets.ZONELOG_CLIENT_SECRET }}
           ZONELOG_COMPANY_GUID: ${{ secrets.ZONELOG_COMPANY_GUID }}
+          # Where the last published chart history is read back from.
+          HISTORY_URL: https://tanks.bttbwater.org/tank-history.json
 
       # Keeps a history of readings, and lets the next run fall back to the
       # last good value if Zonelog doesn't answer.
@@ -53,11 +55,13 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "Update tank levels" -- tank-data.js
           # If another run saved readings meanwhile, keep this run's newer ones.
-          git pull --rebase -X theirs
+          git pull --rebase --autostash -X theirs
           git push
 
       - name: Collect public files
-        run: mkdir _site && cp index.html tank-data.js logo.png _site/
+        run: |
+          mkdir _site && cp index.html tank-data.js logo.png _site/
+          if [ -f tank-history.json ]; then cp tank-history.json _site/; fi
 
       - uses: actions/upload-pages-artifact@v3
         with:
