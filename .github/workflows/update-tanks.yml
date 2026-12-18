@@ -15,8 +15,12 @@ permissions:
   id-token: write
 
 concurrency:
-  group: update-tanks
-  cancel-in-progress: false
+  # Renamed from update-tanks to get past a run GitHub left stuck in that
+  # group on Dec 17, 2026, which couldn't be cancelled.
+  group: update-tanks-2
+  # A newer run replaces one that's still going, so a run GitHub leaves stuck
+  # (e.g. "waiting" on the Pages deployment) can't hold up all the others.
+  cancel-in-progress: true
 
 jobs:
   update:
