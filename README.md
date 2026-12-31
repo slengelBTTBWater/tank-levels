@@ -78,6 +78,13 @@ to the message; set it back to `""` to remove it.
 **Change Low / Critical levels:** add `"low_pct": 60` and/or
 `"critical_pct": 30` to a tank in `tanks.json`. Defaults are 60% and 30%.
 
+**Mark an overflow line:** add `"overflow_ft": 23.5` (feet) to a tank in
+`tanks.json`. It shows as a dashed line on the tank and its chart.
+
+**Show gallons:** add `"diameter_ft": 16` (the inside diameter in feet) to a tank
+in `tanks.json`. For side-by-side tanks, give the diameter of one; the page adds
+them together.
+
 ## If something goes wrong
 
 - GitHub emails slengel@bttbwater.org when a run fails. The page keeps showing

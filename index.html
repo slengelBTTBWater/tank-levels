@@ -9,7 +9,7 @@
   :root {
     --bg: #f4f7fa; --card: #ffffff; --ink: #14202b; --muted: #5b6b7a; --line: #dde4ea;
     --water: #2b7fd0; --water-top: #5aa5ea; --ok: #1f8a4c; --low: #b7791f; --crit: #c0392b;
-    --notice-bg: #fff6e0; --notice-line: #f0c36d;
+    --overflow: #d6336c; --notice-bg: #fff6e0; --notice-line: #f0c36d;
   }
   :root { --steel-dark: #8796a5; --steel-mid: #c9d3dc; --steel-light: #eef2f6; --tank-inside: #e3e9ef; }
   @media (prefers-color-scheme: dark) {
@@ -17,7 +17,7 @@
       --steel-dark: #3e4c59; --steel-mid: #6d7d8c; --steel-light: #a3b1be; --tank-inside: #0c1218;
       --bg: #0f161d; --card: #17212b; --ink: #e6edf3; --muted: #93a3b3; --line: #2a3744;
       --water: #3a8fe0; --water-top: #6bb3f5; --ok: #3cbf74; --low: #e0a34a; --crit: #ef6b5e;
-      --notice-bg: #3a2f14; --notice-line: #7a6326;
+      --overflow: #ff7eb0; --notice-bg: #3a2f14; --notice-line: #7a6326;
     }
   }
   * { box-sizing: border-box; }
@@ -56,6 +56,8 @@
   .pct { font-size: 2.2rem; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
   .detail { color: var(--muted); font-size: .92rem; margin-top: 6px; font-variant-numeric: tabular-nums; }
   .status { margin-top: 10px; }
+  .overflow::before { content: ""; display: inline-block; width: 18px; margin-right: 6px;
+    vertical-align: middle; border-top: 2px dashed var(--overflow); }
   .ok { color: var(--ok); } .low { color: var(--low); } .crit { color: var(--crit); }
   .pending { color: var(--muted); }
   .card.installing .tank { opacity: .55; }
@@ -156,6 +158,13 @@
     return { label: "Normal", cls: "ok" };
   }
 
+  // Gallons in a round tank (all of them, if there are several side by side),
+  // to the nearest hundred.
+  function gallons(t) {
+    const perFoot = Math.PI * (t.diameter_ft / 2) ** 2 * 7.48052 * (t.count || 1);
+    return Math.round(t.level_ft * perFoot / 100) * 100;
+  }
+
   function el(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -166,12 +175,15 @@
   // Draws `count` cut-away steel storage tanks side by side (domed roof,
   // riveted seams, ladder), all filled to `pct` percent with animated water.
   // Pass pct = null to draw empty tanks (no reading yet); capacityFt = null
-  // leaves off the feet scale.
-  function tankSvg(id, pct, levelFt, capacityFt, count = 1) {
+  // leaves off the feet scale. overflowFt adds a dashed line at that height.
+  function tankSvg(id, pct, levelFt, capacityFt, count = 1, overflowFt = null) {
     const W = count > 1 ? 62 : 106, GAP = 8;                        // width of each tank body
     const top = 34, bottom = 196, first = 22;
     const last = first + (count - 1) * (W + GAP);                    // left edge of the last tank
     const width = last + W + 22;
+
+    const overflowY = overflowFt && capacityFt
+      ? bottom - 3 - (bottom - top - 6) * overflowFt / capacityFt : null;
 
     function oneTank(left) {
       const right = left + W, cx = (left + right) / 2;
@@ -216,6 +228,9 @@
   <g fill="none" stroke="var(--steel-dark)" stroke-width="1" opacity=".55">${seams}</g>
   <path d="M${left} ${top} H${right} V${bottom} Q${cx} ${bottom + 8} ${left} ${bottom} Z" fill="none" stroke="var(--steel-dark)" stroke-width="1.5"/>
 
+  <!-- overflow line -->
+  ${overflowY == null ? "" : `<line x1="${left - 3}" x2="${right + 3}" y1="${overflowY}" y2="${overflowY}" stroke="var(--overflow)" stroke-width="2" stroke-dasharray="6 3"/>`}
+
   <!-- domed roof and vent -->
   <path d="M${left - 3} ${top} Q${cx} ${top - 30} ${right + 3} ${top} Z" fill="url(#steel${id})" stroke="var(--steel-dark)" stroke-width="1.5"/>
   <rect x="${cx - 4}" y="${top - 22}" width="8" height="7" rx="1.5" fill="var(--steel-dark)"/>
@@ -230,7 +245,7 @@
     for (let i = 0; capacityFt && i <= 4; i++) {
       const y = bottom - 3 - (bottom - top - 6) * i / 4;
       scale += `<line x1="${first - 6}" x2="${first}" y1="${y}" y2="${y}" stroke="var(--muted)" />` +
-        `<text class="scale" x="${first - 8}" y="${y + 3}" text-anchor="end">${Math.round(capacityFt * i / 4)}</text>`;
+        `<text class="scale" x="${first - 8}" y="${y + 3}" text-anchor="end">${i === 4 ? capacityFt : Math.round(capacityFt * i / 4)}</text>`;
     }
 
     // Ladder on the right-hand side of the last tank
@@ -290,7 +305,7 @@
         card.setAttribute("aria-label", `${t.name}: ${label}`);
         card.append(el("h2", null, t.name));
         const tank = el("div");
-        tank.innerHTML = tankSvg(i, null, null, t.capacity_ft, t.count);
+        tank.innerHTML = tankSvg(i, null, null, t.capacity_ft, t.count, t.overflow_ft);
         const info = el("div");
         info.append(el("div", "pct", "—"));
         info.append(el("div", "detail", t.installing ? "Level readings coming soon" : "Please check back later"));
@@ -310,11 +325,13 @@
       card.append(el("h2", null, t.name));
 
       const tank = el("div");
-      tank.innerHTML = tankSvg(i, pct, t.level_ft, t.capacity_ft, t.count);
+      tank.innerHTML = tankSvg(i, pct, t.level_ft, t.capacity_ft, t.count, t.overflow_ft);
 
       const info = el("div");
       info.append(el("div", "pct", pct.toFixed(0) + "%"));
       info.append(el("div", "detail", `${t.level_ft.toFixed(1)} ft of ${t.capacity_ft} ft`));
+      if (t.diameter_ft) info.append(el("div", "detail", `About ${gallons(t).toLocaleString()} gallons`));
+      if (t.overflow_ft) info.append(el("div", "detail overflow", `Overflows at ${t.overflow_ft} ft`));
       const readAt = new Date(t.reading_time || data.updated);
       info.append(el("div", "detail", "Read " + readAt.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })));
       const st = el("div", "status");
@@ -415,7 +432,7 @@
     for (let i = 0; i <= 4; i++) {
       const v = cap * i / 4, y = Y(v);
       grid += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--line)"/>` +
-        `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${Math.round(v)}</text>`;
+        `<text x="${L - 6}" y="${y + 4}" text-anchor="end">${i === 4 ? cap : Math.round(v)}</text>`;
     }
 
     // Day ticks at local midnight: every day for a week, every 5 days for a
@@ -433,12 +450,15 @@
         `<text x="${x}" y="${H - 8}" text-anchor="middle">${d.toLocaleDateString([], { month: "short", day: "numeric" })}</text>`;
     }
 
-    // Low / Critical levels
-    const lines = [["Low", t.low_pct ?? 60, "var(--low)"], ["Critical", t.critical_pct ?? 30, "var(--crit)"]]
-      .map(([label, p, color]) => {
-        const y = Y(cap * p / 100);
+    // Low / Critical levels, and the overflow if the tank has one set
+    const low = t.low_pct ?? 60, crit = t.critical_pct ?? 30;
+    const marks = [[`Low (${low}%)`, cap * low / 100, "var(--low)"], [`Critical (${crit}%)`, cap * crit / 100, "var(--crit)"]];
+    if (t.overflow_ft) marks.push([`Overflow (${t.overflow_ft} ft)`, t.overflow_ft, "var(--overflow)"]);
+    const lines = marks
+      .map(([label, v, color]) => {
+        const y = Y(v);
         return `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="${color}" stroke-width="1.2" stroke-dasharray="6 4"/>` +
-          `<text x="${W - R - 4}" y="${y - 4}" text-anchor="end" style="fill:${color};font-weight:600">${label} (${p}%)</text>`;
+          `<text x="${W - R - 4}" y="${y - 4}" text-anchor="end" style="fill:${color};font-weight:600">${label}</text>`;
       }).join("");
 
     // Level line, broken wherever the sensor didn't report for a while.
